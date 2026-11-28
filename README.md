@@ -47,6 +47,8 @@ python3 ~/.agents/skills/syncnext-control/scripts/syncnext.py status
 
 Agent 應依 [SKILL.md](SKILL.md) 比對作品與集數，以實際探測結果選擇來源。需要換片時，先關閉目前播放器，再播放新的分集。探測資料不完整時，保留未知狀態。
 
+搜尋 API 直接把關鍵字交給來源，不會執行電視搜尋畫面的 TMDB 名稱選擇、繁轉簡或季數清理。Agent 應先抽出片名，通常以來源使用的簡體中文片名搜尋；港、台、陸譯名不同時需核實別名，集數、語言與畫質則留待結果及分集核對。例如上述請求先搜尋 `反黑先锋`。詳細規則見 [搜尋關鍵字](SKILL.md#search-keywords)。
+
 完整路由、限制與 client 選項見 [HTTP API](references/http-api.md)。
 
 在電視上打開搜尋結果的播放列表：

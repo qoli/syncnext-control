@@ -50,6 +50,12 @@ allows the requested search. The prohibition applies when `sourceIds` is omitted
 
 Source IDs are hashes of the App's source identity, so subscription URLs containing credentials need not leave the App. Unknown requested source IDs fail explicitly with `source_not_found`; the App never broadens a restricted search. Source settings are read anew for each search. Source ordering is not a quality ranking.
 
+`POST /search` requires a nonempty `keyword` and passes the supplied string unchanged
+to the source search handlers. It bypasses the TV search UI's TMDB name selection,
+simplified-Chinese conversion and season cleanup. The client also sends its keyword
+unchanged. The calling Agent owns title identification and keyword construction;
+see [Search keywords](../SKILL.md#search-keywords) for title, alias and selection rules.
+
 ## Playback history
 
 `GET /history` defaults to page 1. `page` must be a single positive integer whose
@@ -119,7 +125,7 @@ Poll `GET /operations/OPERATION_ID`. `state` is `running`, `cancelling`, `succee
 
 ```json
 {
-  "keyword":"反黑先鋒",
+  "keyword":"反黑先锋",
   "sourceCount":2,
   "items":[{"id":"ITEM_ID","sourceId":"SOURCE_ID","sourceName":"Example","title":"反黑先鋒","description":"1999","coverURL":""}],
   "sources":[{"sourceId":"SOURCE_ID","name":"Example","state":"completed","count":1,"elapsedMilliseconds":100}]
@@ -183,7 +189,7 @@ Item/episode/line handles are process-local and invalidate on background entry, 
 
 ## Quality probe and selection
 
-The probe invokes the chosen episode's existing resolver, preserving its required HTTP headers, then calls Hybrid's AetherEngine demux-only FFmpeg probe on a background task. HLS input uses the engine's existing reader. It does not create a playback session, AVPlayer/AVPlayerItem, renderer or audio session. Cancellation is forwarded through the engine's probe cancellation token. MDD, normal HTTP VOD, T4 and website/embedded cat plugin episodes expose resolvers. MDD uses the same `mddPlay` / `tryMaxStream` URL selection and source headers as playback, without changing the player's global headers or selected episode. A missing MDD media URL fails with `resolution_failed`; login, entitlement and upstream availability still apply. Other episode providers return `probeSupported: false` and `422 probe_unsupported`. Resolution/container errors produce failed operations; missing stream metadata stays unknown. The App does not implement a second media parser.
+The probe invokes the chosen episode's existing resolver, preserving its required HTTP headers, then calls Hybrid's AetherEngine FFmpeg probe on a background task, requesting its existing bounded Atmos, HDR10+, HDR Vivid and Dolby Vision enhancement-layer detail passes. These may read additional packets or decode an audio sample. HLS input uses the engine's existing reader; `format.name` identifies the container delivered by that reader, rather than the playlist format. It does not create a playback session, AVPlayer/AVPlayerItem, renderer or audio session. Cancellation is forwarded through the engine's probe cancellation token. MDD, normal HTTP VOD, T4 and website/embedded cat plugin episodes expose resolvers. MDD uses the same `mddPlay` / `tryMaxStream` URL selection and source headers as playback, without changing the player's global headers or selected episode. A missing MDD media URL fails with `resolution_failed`; login, entitlement and upstream availability still apply. Other episode providers return `probeSupported: false` and `422 probe_unsupported`. Resolution/container errors produce failed operations; missing stream metadata stays unknown. The App does not implement a second media parser.
 
 Agents can negotiate the metadata inspection deadline by submitting `{"timeoutSeconds": 120}`. `GET /status` advertises `probeTimeout: {"defaultSeconds": 30, "maxSeconds": 600}`. Omission retains 30 seconds; a supplied value must be a finite positive JSON number at most 600 seconds (fractional seconds are allowed). Zero, negative, over-limit, boolean, string and null values return `400 invalid_timeout`; the App does not silently clamp them. The accepted `202` operation and all later snapshots echo the effective `timeoutSeconds`, including failed and cancelled operations. The client command is `probe EPISODE_ID --timeout-seconds 120`.
 
@@ -195,18 +201,28 @@ The probe's `result` separates `declared` episode/line labels from `measured` da
 | --- | --- |
 | `method`, `measuredAt` | `aether-ffmpeg`, timestamp of this inspection |
 | `containerOpened` | FFmpeg opened the container and read stream information; not proof of decoded playback |
-| `videoTracks` | Source width/height, codec, frame rate, bit depth, pixel format, profile, color primaries, transfer and dynamic range |
-| `audioTracks` | Stream `id`, `name`, codec, channel count, raw language, declared audio bitrate where available, and `disposition` flags |
+| `format` | Container `name`, total `bitrateBps` and `bitrateSource: "ffmpeg-container"`; unknown values are `null` |
+| `metadata` | Container `title`, `artist`, `album` and `hasArtwork`; artwork bytes are not exported |
+| `videoTracks` | The primary video's width/height, codec, frame rate, bit depth, pixel format, profile, color primaries, transfer, matrix/range, dynamic range, stream bitrate, dynamic-HDR flags and Dolby Vision details |
+| `audioTracks` | Stream `id`, `name`, codec/profile, channels/layout, raw language, metadata bitrate, sample rate/format/depth, Atmos/DTS:X flags, TrueHD verdict and `disposition` |
+| `subtitleTracks` | Stream `id`, `name`, codec, raw language and `disposition` |
+| `detailDetection` | Requested detail passes and the meaning of an unconfirmed result |
 | `durationSeconds` | Known positive duration, otherwise `null` |
 | `probeElapsedSeconds` | Resolver-independent metadata inspection time, not startup latency |
 | `throughputBytesPerSecond` | `null`; this version does not measure sustained throughput |
 | `limitations` | Limits of metadata-only inspection |
 
-Each `audioTracks[]` entry preserves Aether's `id` (FFmpeg stream index), `name`, `codec`, `channels`, `language` and `bitrateBps`, with `disposition: {isDefault, isForced, isHearingImpaired, isCommentary}` matching the playback-details field names. `name` contains the container track title when available, otherwise the engine's display label. It can retain labels such as “粵語” or “台配” even when the language tag is missing or only says Chinese. Older App versions may omit `id`, `name` and `disposition`; missing fields remain unknown.
+Each `audioTracks[]` entry preserves Aether's `id` (FFmpeg stream index), `name`, `codec`, `channels`, `language` and `bitrateBps`, with `disposition: {isDefault, isForced, isHearingImpaired, isCommentary, isVisualImpaired}`. Subtitle tracks use the same disposition fields. Audio additionally exposes `profile`, `sampleRate`, `bitsPerSample`, `sampleFormat`, `channelLayout`, `isAtmos`, `isDTSX` and `trueHDAtmos`. Nonpositive sample rate/depth and unavailable strings remain `null`. `name` contains the container track title when available, otherwise the engine's display label. It can retain labels such as “粵語” or “台配” even when the language tag is missing or only says Chinese. Older App versions may omit added fields; missing fields remain unknown.
 
 Language tags and names are source metadata, not verification of the spoken audio. `language` is passed through without inferring a code from the title: `null`, empty and `und` mean unknown, not that a requested language is absent. `chi`/`zho`/`zh` alone does not distinguish Cantonese, Mandarin or a Taiwanese dub. Names can provide source-declared labels, but missing or conflicting tags/names remain unknown or ambiguous. Codec, bitrate and channel count cannot identify a language. Probe IDs belong to the inspected source; playback resolves the episode again, so compare the current `playback.details` rather than assuming the same IDs or tracks. The current API does not select audio tracks.
 
-Dynamic range comes from Aether's source metadata; an untagged SDR default remains unknown when transfer information is absent. The base probe does not run the optional Atmos/HDR10+ detail passes. Aether's public source probe does not expose video bitrate, so `estimatedBitrateBps` remains `null`; it is not replaced by network speed or a source label. The API provides no fabricated quality score and does not promise exhaustive adaptive variant inspection or decoded compatibility on another device.
+Dynamic range comes from Aether's source metadata; an untagged SDR default remains unknown when transfer information is absent. `videoTracks[].carriesHDR10PlusMetadata` and `carriesHDRVividMetadata` are positive observations from the bounded scan. `dolbyVision` contains `present`, `profile`, `baseLayerCompatibilityID` and nullable `enhancementLayer` (`fel`/`mel`). A false detail flag or unresolved enhancement layer does not prove absence. Audio `isAtmos` is the engine's E-AC-3 JOC confirmation, while `trueHDAtmos` separately preserves its major-sync verdict (`atmos`, `noAtmos`, `unsettled`, or `null` when not inspected). `isDTSX` reflects the engine's source profile detection, not exhaustive decoded analysis.
+
+Controlled probes retain the engine's existing restriction on recordless Dolby Vision audits: a source without a usable container DV record can remain unrecognized. Only the primary video stream is represented; this API does not scan every video stream or adaptive variant.
+
+The additional Atmos inspection targets the engine's default audio track. Other audio tracks still carry their container metadata, so an unconfirmed secondary track cannot be classified as non-Atmos from this report.
+
+`videoTracks[].bitrateBps` comes from the primary stream's declared `codecpar.bit_rate` or Matroska `BPS` metadata using the engine's existing playback bitrate reader; `bitrateSource` is `stream-metadata`. `audioTracks[].bitrateBps` has the corresponding stream-metadata meaning. `format.bitrateBps` is the demuxer's total container rate and may itself be estimated by FFmpeg. These are not measured packet rates, sustained download speed or actual playback bitrate. Nonpositive/unavailable rates become `null`; no container-to-video substitution or full-file scan is performed. The legacy `videoTracks[].estimatedBitrateBps` remains `null`. The API provides no fabricated quality score and does not promise exhaustive adaptive variant inspection or decoded compatibility on another device.
 
 Probe results are approximate stream samples for candidate ranking, not a frame-by-frame assessment of the whole episode. In particular, an HLS sample can differ from the beginning or currently displayed stream. Confirm the actual player's output after selection. Do not extend Aether's probe with exhaustive segment/variant analysis merely to make the ranking precise. Report unmeasurable candidates honestly. Probing does not change playback or pass the resolved URL to the Agent. Starting playback resolves again so expiring media URLs are not reused from an earlier probe.
 
@@ -293,11 +309,33 @@ Evidence is retained under `.artifacts/local-agent-api/RUN_ID/` (JSON, fixture r
 
 The runner also verifies the advertised timeout policy, backward-compatible 30-second default, acceptance of 600 seconds, effective-timeout echoes, rejection of invalid values, a fractional-second deadline, success after a fixture takes over 30 seconds with a 60-second budget, and cancellation under a 600-second budget.
 
-The runner also compares probe audio IDs, names, raw languages and all four disposition flags against `ffprobe` for MP4 and MKV fixtures. The audio-label fixture covers distinct “台配” and “粵語” names with the same `chi` tag, a “國語” name without a language tag, and a track without either tag. Missing languages stay `null`; the MP4's `und` is preserved. The tagged MKV's probe and playback details must agree on IDs, names, languages and dispositions without inferring language codes.
+The runner also compares probe audio IDs, names, raw languages and disposition flags against `ffprobe` for MP4 and MKV fixtures. The audio-label fixture covers distinct “台配” and “粵語” names with the same `chi` tag, a “國語” name without a language tag, and a track without either tag. Missing languages stay `null`; the MP4's `und` is preserved. The tagged MKV's probe and playback details must agree on IDs, names, languages and their shared disposition fields without inferring language codes. Probe's added visual-impairment flag is checked against `ffprobe` independently of the older playback schema.
 
 `python3 Tests/LocalAgent/test_client.py` separately verifies history page selection, URL-only connection without an authorization header, the playlist-open and stop request/response, the music GET request and ordered/empty results without polling, probe timeout submission and validation, partial-result exit codes, cancellation on interrupt, no resubmission after an HTTP error, and stopping observation without cancelling a playback operation. The source checkout's existing search/session and local-server tests cover their respective engines.
 
 This acceptance proves the local App/Skill/engine flow with controlled sources. It does not prove availability of third-party subscriptions or physical Apple TV playback.
+
+### Probe performance comparison
+
+In the source checkout, `Scripts/benchmark_local_agent_probe.py prepare --folder PATH`
+creates fixed MP4, multi-track/subtitle MKV and HLS media plus the engine's small
+HDR10/HDR10+/HDR Vivid, E-AC-3, TrueHD and Atmos fixtures. It records file hashes and
+`ffprobe` references. `serve --folder PATH --port PORT` serves them on the LAN.
+Launch the Debug case `LocalAgentProbeBenchmark` on the intended test device with
+`--probe-benchmark-fixture-url=http://HOST:PORT` and a unique acceptance run ID.
+The case installs an isolated VOD source behind the real HTTP listener and reports
+readiness to the fixture server. It never mounts a player.
+
+`measure --folder PATH --url APP_URL --run-id UUID --label LABEL --output FILE`
+records the first probe and ten warm repeats per file (configurable with
+`--samples`), interleaving fixtures between repeats. It retains every operation, API
+elapsed time, engine elapsed time, response size, median and nearest-rank p95.
+Use identical files, device, build configuration and polling interval before and
+after changes; the first probe is not a guaranteed cold-cache measurement.
+`--expect-complete` additionally compares stream/track metadata and bitrates with
+`ffprobe`, checks missing rates remain unknown, and asserts positive HDR/Atmos
+fixtures. The host signals completion and the native case verifies that playback
+was preserved. These LAN fixture timings do not establish live-provider latency.
 
 Run `python3 Scripts/run_local_agent_api_simulator.py --app PATH/SyncNext.app --fingerprint-only`
 for the `LocalAgentFingerprint` native case. It uses the same isolated temporary-Simulator

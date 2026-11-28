@@ -20,7 +20,7 @@ python3 scripts/syncnext.py history
 python3 scripts/syncnext.py history --page 2
 python3 scripts/syncnext.py activities
 python3 scripts/syncnext.py activities --page 2
-python3 scripts/syncnext.py search '反黑先鋒'
+python3 scripts/syncnext.py search '反黑先锋'
 python3 scripts/syncnext.py open-playlist ITEM_ID
 python3 scripts/syncnext.py episodes ITEM_ID
 python3 scripts/syncnext.py probe EPISODE_ID
@@ -42,7 +42,23 @@ Use `history` for saved resume checkpoints, including older episodes hidden from
 
 History records can be deleted. If a title is absent from the queried `history` or `activities` records, report that no matching record was found; do not classify the title as unwatched.
 
+## Search keywords
+
+`search` accepts one source keyword. The client and Local Agent API pass it unchanged to source search; they do not run the TV search UI's TMDB name selection, simplified-Chinese conversion or season cleanup. Build the keyword before calling the client:
+
+- Extract the work's title from the request. Keep release year, movie/TV identity, season, episode, audio language and quality as separate requirements for checking results, episodes and probes. Usually search a series by its base title first. Preserve numbers and subtitles that belong to the work's title, including movie sequels and a title such as `1917`; remove only known request wording or source labels.
+- For Chinese titles, normally start with the simplified-Chinese name used by the sources. Character conversion alone does not resolve different Hong Kong, Taiwan and mainland release names. When the work or its source-facing title is uncertain, identify it with TMDB or web search using the available original title, year, cast or screenshot evidence. Use a verified localized title or alias; retain the original-language title when no Chinese name is verified. Do not invent a translation. If the user explicitly requests a literal search keyword, preserve it.
+- Send one title or verified alias per search, quoted as one shell argument. The API has no separate year/season filters or documented Boolean query syntax; do not concatenate aliases, `OR`, episode numbers or preferences into a query sentence.
+- If successful source responses contain no matching work, another verified name for the same work can be searched within the request. Keep the user's source restrictions and selection requirements, and report which names were tried. Preserve partial/source errors; an all-source failure is not evidence that the title or spelling is wrong.
+
+| User request | Initial keyword | Requirements retained for selection |
+| --- | --- | --- |
+| `播放《反黑先鋒》第 2 集，粵語、4K` | `反黑先锋` | Episode 2, Cantonese and measured quality |
+| `找《某劇》第二季第 3 集` (illustrative title) | `某剧` | Season 2 and episode 3; verify the returned work and playlist |
+
 Search results are candidates, not proof of the intended work. Match title and the available year/description, then fetch episodes. Resolve ambiguity that changes the work or episode before playing. When the user has asked for a specific work and episode and the match is clear, execute playback within that request. Successful `play` means the real player reached readiness; query `playback` to report its current state and progress.
+
+## Playback and source quality
 
 When asked to open a work's playlist on the TV, use `open-playlist ITEM_ID` with the matched search result. It presents the App's normal playlist screen without choosing or playing an episode. `opened: true` confirms screen presentation; episode loading and source errors remain in the normal App UI. `episodes ITEM_ID` only returns data to the Agent. If a player is mounted, `stop` first. Check `status.capabilities` for `openPlaylist` when working with an older App.
 
@@ -50,7 +66,9 @@ For specifications of what is playing now, use `playback.details` (`playbackDeta
 
 To switch content, identify the new episode first. If `playback` shows a mounted player, run `stop`, then `play NEW_EPISODE_ID` and query `playback`. `stop` closes the player through the App's normal exit flow and returns after dismissal; it also succeeds when already idle. It preserves episode handles. A running play operation that has not mounted a player must be cancelled with `cancel ID` before switching. Session `clear` and operation cancellation do not close an already playing item.
 
-For the best source, probe the requested episode across the relevant candidates. `episodes` also returns source lines where supported; select one with `episodes ITEM_ID --line-id LINE_ID`, then probe its returned episode handle. Compare FFmpeg-probed video dimensions, codec, frame rate, bit depth and HDR metadata against the user's display and preferences. A source's “4K” label is a declaration. A missing measurement remains unknown. The probe does not expose video bitrate or measure network throughput. Report which measured facts support the choice and any candidates that could not be assessed. Do not claim a universal best source when probes are incomplete.
+For the best source, probe the requested episode across the relevant candidates. `episodes` also returns source lines where supported; select one with `episodes ITEM_ID --line-id LINE_ID`, then probe its returned episode handle. Compare FFmpeg-probed video dimensions, codec, frame rate, bit depth and HDR metadata against the user's display and preferences. A source's “4K” label is a declaration. A missing measurement remains unknown. `videoTracks[].bitrateBps` is the stream's metadata bitrate; `format.bitrateBps` is FFmpeg's total container bitrate, which may be estimated. Neither measures network throughput or actual playback bitrate. Do not substitute the container rate for a missing video rate; the legacy `estimatedBitrateBps` stays `null`. Report which measured facts support the choice and any candidates that could not be assessed. Do not claim a universal best source when probes are incomplete.
+
+On supporting Apps, probe results also include the container format, title/artist/album metadata, subtitle tracks, video color matrix/range, Dolby Vision profile/base-layer compatibility/enhancement layer, and audio profile/sample format/rate/layout. The probe requests the engine's bounded Atmos, HDR10+, HDR Vivid and Dolby Vision enhancement-layer detail passes. Positive flags are evidence; false or unresolved detail flags do not prove absence. `trueHDAtmos` separately reports the engine's TrueHD verdict (`atmos`, `noAtmos`, `unsettled` or `null`); `isAtmos` covers its E-AC-3 confirmation. Older Apps may omit the added fields. This is sampled source inspection, not decoded-playback acceptance or a complete scan of every adaptive variant.
 
 For audio-language preferences, inspect both `measured.audioTracks[].language` and `name`; the probe also returns the stream `id` and `disposition` flags. Language tags and names are source metadata, not recognition of the spoken audio. A `null`, empty or `und` language is unknown and does not mean that Cantonese, Mandarin or a Taiwanese dub is absent. `chi`/`zho`/`zh` alone does not distinguish those versions. A name such as “粵語” or “台配” is the source's label; report it as such and do not replace the raw language with a guessed code. Codec, bitrate and channel count do not identify a language. If tags and names are missing or conflict, report the language as unknown or ambiguous. Probe stream IDs describe that inspected source; playback resolves again, so inspect the current `playback.details` before referring to its tracks. The current API does not select an audio track.
 
